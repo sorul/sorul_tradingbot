@@ -5,7 +5,7 @@ flake8:
 
 test:
 	@if rg --files -g 'test*.py' -g '*test*.py' -g 'tests/**' | grep -q .; then \
-		poetry run pytest --cov=sorul_tradingbot; \
+		poetry run python -m pytest --cov=sorul_tradingbot; \
 	else \
 		echo "No tests found. Skipping pytest."; \
 	fi
