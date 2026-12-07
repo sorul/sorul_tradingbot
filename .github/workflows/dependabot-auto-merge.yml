@@ -27,7 +27,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
-          python-version: '3.11.0'
+          python-version: '3.11.5'
       - name: Read and clear any prior auto-merge request
         id: clear-auto
         env:
