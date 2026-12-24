@@ -6,19 +6,22 @@ updates:
     schedule:
       interval: 'weekly'
     open-pull-requests-limit: 5
+    # mplfinance only publishes betas, which the merge policy rejects and would
+    # hold back its whole group. Update it by hand.
+    ignore:
+      - dependency-name: 'mplfinance'
+    # One group per update kind, so PRs do not race each other on poetry.lock.
     groups:
-      development-updates:
+      all-updates:
         applies-to: version-updates
-        dependency-type: development
         patterns:
           - '*'
         update-types:
           - major
           - minor
           - patch
-      development-security:
+      all-security:
         applies-to: security-updates
-        dependency-type: development
         patterns:
           - '*'
         update-types:

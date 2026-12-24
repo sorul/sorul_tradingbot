@@ -1,4 +1,10 @@
-"""Fail-closed policy for trusted, development-only Dependabot updates."""
+"""Fail-closed policy for unattended Dependabot updates.
+
+Direct production, direct development and indirect upgrades (patch, minor or
+major) are eligible when a single verified Dependabot commit changes only
+``poetry.lock`` and, optionally, plain version constraints in
+``pyproject.toml``. Anything unknown or ambiguous is rejected.
+"""
 
 import argparse
 from copy import deepcopy
@@ -17,10 +23,13 @@ UPDATE_TYPES = {
   'version-update:semver-minor',
   'version-update:semver-patch',
 }
+DEPENDENCY_TYPES = {
+  'direct:production',
+  'direct:development',
+  'indirect',
+}
 SPEC_CHARACTERS = re.compile(r'^[A-Za-z0-9.*+<>=!~^, -]+$')
-VERSION_PATTERN = re.compile(
-  r'^[vV]?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
-)
+VERSION_PATTERN = re.compile(r'^[vV]?([0-9]+(?:\.[0-9]+){0,3})$')
 
 
 class Rejected(Exception):
@@ -130,7 +139,7 @@ def evaluate_candidate(candidate: dict) -> tuple[bool, str]:
     metadata = _validate_metadata(candidate.get('metadata'))
     base_pyproject = _mapping(candidate.get('base_pyproject'))
     head_pyproject = _mapping(candidate.get('head_pyproject'))
-    changed_dependencies, direct_dev_names = _validate_manifest_metadata(
+    changed_dependencies, direct_names = _validate_manifest_metadata(
       metadata,
       base_pyproject,
       head_pyproject,
@@ -141,16 +150,14 @@ def evaluate_candidate(candidate: dict) -> tuple[bool, str]:
     base_lock = _mapping(candidate.get('base_lock'))
     head_lock = _mapping(candidate.get('head_lock'))
     _validate_lock_metadata(base_lock, head_lock, bool(changed_dependencies))
-    base_main, base_dev = _lock_indexes(base_lock)
-    head_main, head_dev = _lock_indexes(head_lock)
-    _require(base_main == head_main, 'production_lock_changed')
-    _validate_reported_direct_dev_updates(
-      direct_dev_names,
-      metadata_names,
-      base_dev,
-      head_dev,
+    base_packages, _ = _lock_indexes(base_lock)
+    head_packages, _ = _lock_indexes(head_lock)
+    _validate_unreported_direct_updates(
+      direct_names - metadata_names,
+      base_packages,
+      head_packages,
     )
-    _validate_updated_packages(metadata, base_dev, head_dev)
+    _validate_updated_packages(metadata, base_packages, head_packages)
     return True, 'eligible'
   except Rejected as error:
     return False, str(error)
@@ -179,20 +186,24 @@ def _validate_manifest_metadata(
   metadata_names = {item['name'] for item in metadata}
   _require(changed <= metadata_names, 'metadata_manifest_mismatch')
   direct_names = set(_normalized_keys(_dev_dependencies(head_pyproject)))
-  _require(metadata_names <= direct_names, 'metadata_not_direct_dev')
+  direct_names |= set(_normalized_keys(_main_dependencies(head_pyproject)))
+  direct_names.discard('python')
+  reported_direct = {
+    item['name'] for item in metadata if item['dependencyType'] != 'indirect'
+  }
+  _require(reported_direct <= direct_names, 'metadata_not_direct')
   return changed, direct_names
 
 
-def _validate_reported_direct_dev_updates(
-  direct_names: set[str],
-  metadata_names: set[str],
-  base_dev: dict[str, list[dict]],
-  head_dev: dict[str, list[dict]],
+def _validate_unreported_direct_updates(
+  names: set[str],
+  base_packages: dict[str, list[dict]],
+  head_packages: dict[str, list[dict]],
 ) -> None:
-  for name in direct_names - metadata_names:
-    old_versions = [item['version'] for item in base_dev.get(name, [])]
-    new_versions = [item['version'] for item in head_dev.get(name, [])]
-    _require(old_versions == new_versions, 'unreported_direct_dev_update')
+  for name in names:
+    old_versions = [item['version'] for item in base_packages.get(name, [])]
+    new_versions = [item['version'] for item in head_packages.get(name, [])]
+    _require(old_versions == new_versions, 'unreported_direct_update')
 
 
 def verify_installed(
@@ -309,8 +320,8 @@ def _validate_metadata(metadata: object) -> list[dict]:
     canonical = _canonical_name(name) if isinstance(name, str) else ''
     _require(bool(canonical), 'unknown_metadata')
     _require(
-      entry.get('dependencyType') == 'direct:development',
-      'not_direct_dev',
+      entry.get('dependencyType') in DEPENDENCY_TYPES,
+      'unknown_dependency_type',
     )
     _require(entry.get('packageEcosystem') == 'pip', 'wrong_ecosystem')
     _require(entry.get('directory') == '/', 'wrong_directory')
@@ -332,15 +343,6 @@ def _validate_metadata(metadata: object) -> list[dict]:
 
 
 def _validate_pyproject(base: dict, head: dict) -> set[str]:
-  base_deps = _dev_dependencies(base)
-  head_deps = _dev_dependencies(head)
-  base_names = _normalized_keys(base_deps)
-  head_names = _normalized_keys(head_deps)
-  _require(
-    base_names.keys() == head_names.keys(),
-    'dev_dependency_set_changed',
-  )
-
   base_poetry = base['tool']['poetry']
   head_poetry = head['tool']['poetry']
   _require(
@@ -348,9 +350,24 @@ def _validate_pyproject(base: dict, head: dict) -> set[str]:
     'custom_source',
   )
   _require(
-    _without_dev_dependencies(base) == _without_dev_dependencies(head),
-    'non_dev_manifest_changed',
+    _without_dependencies(base) == _without_dependencies(head),
+    'non_dependency_manifest_changed',
   )
+  changed = _changed_constraints(
+    _main_dependencies(base),
+    _main_dependencies(head),
+  )
+  _require('python' not in changed, 'python_constraint_changed')
+  return changed | _changed_constraints(
+    _dev_dependencies(base),
+    _dev_dependencies(head),
+  )
+
+
+def _changed_constraints(base_deps: dict, head_deps: dict) -> set[str]:
+  base_names = _normalized_keys(base_deps)
+  head_names = _normalized_keys(head_deps)
+  _require(base_names.keys() == head_names.keys(), 'dependency_set_changed')
   changed = {
     name
     for name in base_names
@@ -400,9 +417,11 @@ def _validate_lock_metadata(
 
 
 def _lock_indexes(lock: dict) -> tuple[dict, dict]:
+  """Index every locked package, and separately those in the dev group."""
   packages = lock.get('package')
   _require(isinstance(packages, list) and packages, 'invalid_lock_packages')
-  main = {}
+  every: dict[str, list[dict]] = {}
+  main: set[str] = set()
   dev: dict[str, list[dict]] = {}
   for item in packages:
     package = _mapping(item)
@@ -431,28 +450,27 @@ def _lock_indexes(lock: dict) -> tuple[dict, dict]:
       all(group in {'main', 'dev'} for group in groups),
       'unknown_lock_group',
     )
+    every.setdefault(normalized, []).append(package)
     if 'main' in groups:
       _require(normalized not in main, 'ambiguous_main_package')
-      record = deepcopy(package)
-      record.pop('groups')
-      main[normalized] = record
+      main.add(normalized)
     if 'dev' in groups:
       dev.setdefault(normalized, []).append(package)
-  return main, dev
+  return every, dev
 
 
 def _validate_updated_packages(
   metadata: list[dict],
-  base_dev: dict[str, list[dict]],
-  head_dev: dict[str, list[dict]],
+  base_packages: dict[str, list[dict]],
+  head_packages: dict[str, list[dict]],
 ) -> None:
   for entry in metadata:
     name = entry['name']
-    old_packages = base_dev.get(name, [])
-    new_packages = head_dev.get(name, [])
+    old_packages = base_packages.get(name, [])
+    new_packages = head_packages.get(name, [])
     _require(
       len(old_packages) == 1 and len(new_packages) == 1,
-      'ambiguous_locked_dev_version',
+      'ambiguous_locked_version',
     )
     old_version = old_packages[0]['version']
     new_version = new_packages[0]['version']
@@ -463,9 +481,8 @@ def _validate_updated_packages(
       old_parts is not None and new_parts is not None,
       'unsupported_locked_version',
     )
-    _require(old_parts != new_parts, 'unsupported_locked_version')
     _require(new_parts > old_parts, 'locked_version_not_upgrade')
-    actual_type = _update_type(old_parts, new_parts)
+    actual_type = _update_type(old_version, new_version)
     _require(entry['updateType'] == actual_type, 'update_type_lock_mismatch')
 
     metadata_old = _version_parts(entry['prevVersion'])
@@ -474,6 +491,15 @@ def _validate_updated_packages(
       _require(metadata_old == old_parts, 'metadata_previous_version_mismatch')
     if metadata_new is not None:
       _require(metadata_new == new_parts, 'metadata_new_version_mismatch')
+
+
+def _without_dependencies(pyproject: dict) -> dict:
+  result = deepcopy(pyproject)
+  _main_dependencies(result)
+  _dev_dependencies(result)
+  del result['tool']['poetry']['dependencies']
+  del result['tool']['poetry']['group']['dev']['dependencies']
+  return result
 
 
 def _dev_dependencies(pyproject: dict) -> dict:
@@ -494,13 +520,12 @@ def _normalized_keys(dependencies: dict) -> dict[str, str]:
   return result
 
 
-def _without_dev_dependencies(pyproject: dict) -> dict:
-  result = deepcopy(pyproject)
+def _main_dependencies(pyproject: dict) -> dict:
   try:
-    del result['tool']['poetry']['group']['dev']['dependencies']
+    dependencies = pyproject['tool']['poetry']['dependencies']
   except (KeyError, TypeError):
-    raise Rejected('missing_dev_dependencies') from None
-  return result
+    raise Rejected('missing_main_dependencies') from None
+  return _mapping(dependencies)
 
 
 def _is_plain_version_spec(value: object) -> bool:
@@ -528,19 +553,25 @@ def _canonical_name(name: str) -> str:
   return re.sub(r'[-_.]+', '-', name).lower()
 
 
-def _version_parts(version: str) -> tuple[int, int, int] | None:
+def _update_type(old_version: str, new_version: str) -> str:
+  """Classify an upgrade the same way ``dependabot/fetch-metadata`` does."""
+  old = _version_parts(old_version)
+  new = _version_parts(new_version)
+  if old[0] != new[0]:
+    return 'version-update:semver-major'
+  single_part = '.' not in old_version or '.' not in new_version
+  if single_part or old[1] != new[1]:
+    return 'version-update:semver-minor'
+  return 'version-update:semver-patch'
+
+
+def _version_parts(version: str) -> tuple[int, int, int, int] | None:
+  """Parse a final release of one to four numeric parts, zero-padded."""
   match = VERSION_PATTERN.fullmatch(version)
   if match is None:
     return None
-  return tuple(int(value or 0) for value in match.groups())
-
-
-def _update_type(old: tuple[int, int, int], new: tuple[int, int, int]) -> str:
-  if old[0] != new[0]:
-    return 'version-update:semver-major'
-  if old[1] != new[1]:
-    return 'version-update:semver-minor'
-  return 'version-update:semver-patch'
+  parts = [int(part) for part in match.group(1).split('.')]
+  return tuple(parts + [0] * (4 - len(parts)))
 
 
 def _is_sha(value: object) -> bool:
