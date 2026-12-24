@@ -10,17 +10,12 @@ test:
 		echo "No tests found. Skipping pytest."; \
 	fi
 
-requirements:
-	poetry lock
-	poetry export -f requirements.txt --output requirements.txt --without-hashes
-
 dev_requirements:
 	poetry check --lock
 	poetry export --with dev -f requirements.txt --output requirements_dev.txt --without-hashes --without-urls
 
 push_develop:
 	@poetry update
-	@make requirements
 	@make dev_requirements
 	git commit --allow-empty -m "updating requirements and pushing to develop"
 
@@ -92,7 +87,6 @@ tag:
 	@poetry update
 	@make flake8
 	@make test
-	@make requirements
 	@make dev_requirements
 	@if git diff --quiet && git diff --cached --quiet; then \
 		echo "No tracked changes to commit. Tagging current HEAD."; \

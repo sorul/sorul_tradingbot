@@ -15,8 +15,8 @@ poetry run python -m pip install --no-deps -e ../tradeo
 ```
 
 This changes only the local environment; it does not change `pyproject.toml`,
-`poetry.lock`, or the requirements exports. Editable installation may need
-build-system dependencies for the local checkout. Restore the published
+`poetry.lock`, or the local `requirements_dev.txt` export. Editable
+installation may need build-system dependencies for the local checkout. Restore the published
 dependency in the active environment with:
 
 ```bash
