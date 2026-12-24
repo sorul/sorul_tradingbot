@@ -7,9 +7,9 @@ dynamic = ["dependencies", "requires-python"]
 
 [tool.poetry.dependencies]
 python = "3.11.5"
-tradeo = "==0.27.0"
-tqdm = "^4.67.1"
-urllib3 = "^2.6.3"
+tradeo = "==0.28.0"
+tqdm = "^4.70.2"
+urllib3 = "^2.8.1"
 
 
 [tool.poetry.group.dev.dependencies]
