@@ -79,3 +79,6 @@ production or financial safety.
 The helper is locally tested, but this policy has not been exercised end to end
 on GitHub. `requirements_dev.txt` is a local ignored export; CI and Dependabot
 use the committed Poetry lockfile.
+
+`mplfinance` is ignored by Dependabot, security updates included, because it
+only publishes pre-releases that the policy rejects. Update it by hand.
