@@ -14,7 +14,7 @@ urllib3 = "^2.8.1"
 
 [tool.poetry.group.dev.dependencies]
 freezegun = "^1.5.1"
-flake8-bugbear = ">=26.12.18,<27.0.0"
+flake8-bugbear = ">=26.12.25,<27.0.0"
 flake8-print = "^5.0.0"
 flake8-builtins = ">=2.5,<4.0"
 flake8-eradicate = "^1.5.0"
